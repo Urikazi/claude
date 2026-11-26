@@ -21,7 +21,7 @@ import { findAdvisorModel, setAdvisorModel } from "@/lib/advisor/models";
 import { findBundledPriceList } from "@/lib/bundled-price-lists";
 // Bundled at build time rather than read from disk, so it survives deployment to a
 // host that only ships the compiled output.
-import { ANY_COUNTRY, resolveTierSku } from "@/lib/cost-tiers";
+import { ANY_COUNTRY, BEGINNING, resolveTierSku } from "@/lib/cost-tiers";
 import { auditInvoice, parseInvoice, InvoiceFormatError } from "@/lib/invoice-audit";
 import { LedgerFormatError } from "@/lib/supplier-ledger";
 import { importSupplierLedger } from "@/lib/supplier-ledger-import";
@@ -31,7 +31,7 @@ import {
   recalculateCosts,
   recalculateFees,
   reconcileProcessorFees,
-  loadTierTable,
+  loadTierHistory,
   syncMetaAds,
   syncShopifySessions,
   syncShopifyOrders,
@@ -403,13 +403,17 @@ async function applyPriceList(storeId: string, raw: string): Promise<ActionState
   // US price stands in. See withCountryFallback for why that is the lesser error.
   const { list, applied } = withCountryFallback(parsed.list);
   const rows = priceListToRows(list);
+  const day = list.effectiveFrom ?? BEGINNING;
+  const effectiveFrom = new Date(`${day}T00:00:00.000Z`);
 
-  // Replace rather than merge: a new quote supersedes the old one, and leaving
-  // stale tiers behind would silently price some orders off last quarter's sheet.
+  // Replace rather than merge, within the version this list is for: a new quote
+  // supersedes the old one, and leaving stale tiers behind would silently price some
+  // orders off last quarter's sheet. Other versions are left alone, so re-importing the
+  // base sheet does not erase a re-quote that took effect later, nor the other way round.
   await prisma.$transaction([
-    prisma.supplierCostTier.deleteMany({ where: { storeId } }),
+    prisma.supplierCostTier.deleteMany({ where: { storeId, effectiveFrom } }),
     prisma.supplierCostTier.createMany({
-      data: rows.map((row) => ({ storeId, ...row })),
+      data: rows.map((row) => ({ storeId, ...row, effectiveFrom })),
     }),
   ]);
 
@@ -420,9 +424,13 @@ async function applyPriceList(storeId: string, raw: string): Promise<ActionState
   const fallback = applied.length
     ? ` Destinations the quote skips are costed at the US price for ${applied.join(", ")}.`
     : "";
+  const dated =
+    day === BEGINNING
+      ? ""
+      : ` These prices apply to orders placed from ${day}; earlier orders keep the prices they had.`;
   return {
     ok: true,
-    message: `Imported ${rows.length} prices across ${skus} products. Repriced ${priced} order lines.${fallback}`,
+    message: `Imported ${rows.length} prices across ${skus} products.${dated} Repriced ${priced} order lines.${fallback}`,
   };
 }
 
@@ -454,6 +462,13 @@ export async function importCogsCsv(
     return { ok: false, message: "That file is too large to be a COGS sheet." };
   }
 
+  // A re-quote applies from a date; blank means the sheet has applied from the start.
+  const day = formData.get("effectiveFrom")?.toString().trim() || BEGINNING;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    return { ok: false, message: "The effective date has to be a date." };
+  }
+  const effectiveFrom = new Date(`${day}T00:00:00.000Z`);
+
   let report;
   try {
     report = parseCogsCsv(await file.text());
@@ -464,10 +479,12 @@ export async function importCogsCsv(
 
   const { list, applied } = withCountryFallback(report.list);
   const rows = priceListToRows(list);
-  const skus = list.products.map((product) => product.sku);
+  const skus = rows.map((row) => row.sku).filter((sku, index, all) => all.indexOf(sku) === index);
   await prisma.$transaction([
-    prisma.supplierCostTier.deleteMany({ where: { storeId, sku: { in: skus } } }),
-    prisma.supplierCostTier.createMany({ data: rows.map((row) => ({ storeId, ...row })) }),
+    prisma.supplierCostTier.deleteMany({ where: { storeId, sku: { in: skus }, effectiveFrom } }),
+    prisma.supplierCostTier.createMany({
+      data: rows.map((row) => ({ storeId, ...row, effectiveFrom })),
+    }),
   ]);
   const priced = await applyCostTiers(storeId);
 
@@ -503,7 +520,7 @@ export async function importCogsCsv(
 
   const { products, destinations, prices } = report.counts;
   const parts = [
-    `Imported ${prices} prices for ${products} ${products === 1 ? "product" : "products"} across ${destinations} SKU-destination pairs. Repriced ${priced} order lines.`,
+    `Imported ${prices} prices for ${products} ${products === 1 ? "product" : "products"} across ${destinations} SKU-destination pairs${day === BEGINNING ? "" : `, in force for orders placed from ${day}`}. Repriced ${priced} order lines.`,
   ];
   // Named first: an unpriced SKU the store sells costs the whole of its fulfilment,
   // which dwarfs every other note here.
@@ -767,7 +784,11 @@ export async function updateVariantCosting(
   }
 
   await prisma.$transaction([
-    prisma.supplierCostTier.deleteMany({ where: { storeId, sku, country: ANY_COUNTRY } }),
+    // The editor owns the base version's catch-all. A re-quote's own catch-all — the US
+    // stand-in a dated sheet carries — is that sheet's, and an edit here must not erase it.
+    prisma.supplierCostTier.deleteMany({
+      where: { storeId, sku, country: ANY_COUNTRY, effectiveFrom: new Date(`${BEGINNING}T00:00:00.000Z`) },
+    }),
     ...(tiers.size
       ? [
           prisma.supplierCostTier.createMany({
@@ -974,7 +995,7 @@ export async function auditSupplierInvoice(
 
   let audit;
   try {
-    audit = auditInvoice(await loadTierTable(storeId), parseInvoice(await file.text()));
+    audit = auditInvoice(await loadTierHistory(storeId), parseInvoice(await file.text()));
   } catch (error) {
     if (error instanceof InvoiceFormatError) return { ok: false, message: error.message };
     throw error;

@@ -19,6 +19,14 @@ export const priceListSchema = z.object({
   currency: z.string().optional(),
   /** Free-text provenance, carried so a reader of the data file can check the figures. */
   currencyNote: z.string().optional(),
+  /**
+   * The store-local day this quote takes effect, YYYY-MM-DD. Orders placed before it
+   * keep the prices they had; without it the quote applies from the start.
+   */
+  effectiveFrom: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "must be a date written YYYY-MM-DD")
+    .optional(),
   note: z.string().optional(),
   products: z
     .array(

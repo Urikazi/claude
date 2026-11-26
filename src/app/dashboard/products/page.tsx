@@ -4,7 +4,7 @@ import { resolveRange } from "@/lib/format";
 import { Card, Empty, Th } from "@/components/ui";
 import { CogsRow, type VariantRow } from "@/components/cogs-row";
 import { PriceListForm, type TierSummary } from "@/components/price-list-form";
-import { isVariantCosted, resolveTierSku } from "@/lib/cost-tiers";
+import { BEGINNING, isVariantCosted, resolveTierSku } from "@/lib/cost-tiers";
 import { bundledPriceListOptions } from "@/lib/bundled-price-lists";
 
 export const dynamic = "force-dynamic";
@@ -41,11 +41,19 @@ export default async function ProductsPage({
     sold.map((row) => [row.variantId!, row._sum.quantity ?? 0]),
   );
 
-  const tiers = await prisma.supplierCostTier.findMany({
+  const allTiers = await prisma.supplierCostTier.findMany({
     where: { storeId: store.id },
     orderBy: [{ sku: "asc" }, { country: "asc" }, { quantity: "asc" }],
-    select: { sku: true, country: true, quantity: true, totalCost: true },
+    select: { sku: true, country: true, quantity: true, totalCost: true, effectiveFrom: true },
   });
+  // Today's prices only: a SKU re-quoted from a date still holds its earlier version for
+  // the orders before it, and summarising both would count every destination twice.
+  const latestVersion = new Map<string, number>();
+  for (const tier of allTiers) {
+    const at = tier.effectiveFrom.getTime();
+    if (at > (latestVersion.get(tier.sku) ?? -Infinity)) latestVersion.set(tier.sku, at);
+  }
+  const tiers = allTiers.filter((tier) => tier.effectiveFrom.getTime() === latestVersion.get(tier.sku));
 
   const bySku = new Map<string, typeof tiers>();
   for (const tier of tiers) {
@@ -55,9 +63,11 @@ export default async function ProductsPage({
     const countries = [...new Set(rows.map((r) => r.country))];
     // Prefer a real destination over the catch-all when showing an example row.
     const shown = countries.find((c) => c !== "*") ?? countries[0];
+    const since = rows[0].effectiveFrom.toISOString().slice(0, 10);
     return {
       sku,
       countries: countries.length,
+      effectiveFrom: since === BEGINNING ? undefined : since,
       maxQuantity: Math.max(...rows.map((r) => r.quantity)),
       sample: {
         country: shown,

@@ -1,5 +1,7 @@
 import dermaMuse from "../../data/derma-muse-price-list.json";
+import dermaMusePeak from "../../data/derma-muse-peak-2026-11-03.json";
 import veyla from "../../data/veyla-price-list.json";
+import veylaPeak from "../../data/veyla-peak-2026-11-03.json";
 import { priceListSchema, type PriceList } from "@/lib/price-list";
 
 /**
@@ -17,6 +19,8 @@ export type BundledPriceList = {
   /** How many prices the list carries, for the copy on the import button. */
   prices: number;
   countries: number;
+  /** The day a re-quote takes effect, where it is one. */
+  effectiveFrom?: string;
   list: PriceList;
 };
 
@@ -32,12 +36,16 @@ function describe(key: string, label: string, raw: unknown): BundledPriceList {
       prices += totals.length;
     }
   }
-  return { key, label, prices, countries: countries.size, list };
+  return { key, label, prices, countries: countries.size, effectiveFrom: list.effectiveFrom, list };
 }
 
 export const BUNDLED_PRICE_LISTS: BundledPriceList[] = [
   describe("derma-muse", "Derma Muse", dermaMuse),
   describe("veyla", "Veyla", veyla),
+  // Peak-season re-quotes: the foundation stick and the serum only, from 3 November.
+  // Loaded alongside the base lists rather than over them, so October keeps October's prices.
+  describe("derma-muse-peak-2026-11-03", "Derma Muse peak season", dermaMusePeak),
+  describe("veyla-peak-2026-11-03", "Veyla peak season", veylaPeak),
 ];
 
 export function findBundledPriceList(key: string): BundledPriceList | undefined {
@@ -53,15 +61,17 @@ export type BundledPriceListOption = {
   label: string;
   prices: number;
   countries: number;
+  effectiveFrom?: string;
   products: { sku: string; name?: string }[];
 };
 
 export function bundledPriceListOptions(): BundledPriceListOption[] {
-  return BUNDLED_PRICE_LISTS.map(({ key, label, prices, countries, list }) => ({
+  return BUNDLED_PRICE_LISTS.map(({ key, label, prices, countries, effectiveFrom, list }) => ({
     key,
     label,
     prices,
     countries,
+    effectiveFrom,
     products: list.products.map(({ sku, name }) => ({ sku, name })),
   }));
 }

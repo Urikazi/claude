@@ -72,6 +72,13 @@ export async function buildAdvisorContext(
 
   // How much of COGS rests on a real quote, rather than a stand-in or nothing at all.
   // Without this the gross margin above reads as settled when part of it is guesswork.
+  // Re-quotes that take effect from a date, by product: the reason COGS can step on a
+  // given day without any change in what or where the store sold.
+  const requotes = await prisma.supplierCostTier.groupBy({
+    by: ["sku", "effectiveFrom"],
+    where: { storeId, effectiveFrom: { gt: new Date("1970-01-01T00:00:00.000Z") } },
+    orderBy: [{ effectiveFrom: "asc" }, { sku: "asc" }],
+  });
   const [lineTotals, tierCount, fallbackOnly, invoices, syncLogs, traffic] = await Promise.all([
     prisma.orderLineItem.groupBy({
       by: ["lineCost"],
@@ -211,7 +218,13 @@ ${
 ### ESTIMATE OR ASSUMPTION — derived, not observed
   Processor fees are modelled, not actual: Stripe/Shopify Payments at ${pct(rates.stripePercent)} + ${money(rates.stripeFixed)}, PayPal at ${pct(rates.paypalPercent)} + ${money(rates.paypalFixed)}, other gateways at ${pct(rates.defaultPercent)} + ${money(rates.defaultFixed)}.
   Shopify's own transaction fee is applied at ${pct(rates.shopifyTransactionRate)} of every order.
-  Where the ledger has not reached an order, COGS comes from the supplier price list by (SKU, destination, quantity). ${tierCount} prices are loaded across ${fallbackOnly.length} SKUs. Where a destination is not quoted, the US price stands in, which reads low because the US is among the cheapest destinations on these sheets.
+  Where the ledger has not reached an order, COGS comes from the supplier price list by (SKU, destination, quantity). ${tierCount} prices are loaded across ${fallbackOnly.length} SKUs. Where a destination is not quoted, the US price stands in, which reads low because the US is among the cheapest destinations on these sheets.${
+    requotes.length
+      ? `\n  Re-quotes in force from a date: ${requotes
+          .map((row) => `${row.sku} from ${row.effectiveFrom.toISOString().slice(0, 10)}`)
+          .join(", ")}. Orders placed before each date are costed at the earlier sheet, so a step in COGS on that day is the new rate card, not a change in mix.`
+      : ""
+  }
   ${costedLines} order lines in this period were costed from the list; ${uncostedLines} were not costed at all.
   Platform-attributed purchases and value are Meta's own attribution over its own window. They do not reconcile to Shopify orders and must not be added to them.
 

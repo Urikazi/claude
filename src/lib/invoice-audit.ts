@@ -1,4 +1,4 @@
-import { isQuotedFor, lookupLineCost, type TierTable } from "@/lib/cost-tiers";
+import { isQuotedFor, lookupLineCost, type TierHistory } from "@/lib/cost-tiers";
 
 /**
  * Auditing a fulfilment invoice against the agreed price list.
@@ -250,10 +250,13 @@ export function normalizeCountry(raw: string): string {
 }
 
 export function auditInvoice(
-  table: TierTable,
+  prices: TierHistory,
   parsed: { lines: InvoiceLine[]; statedTotal: number | null },
 ): InvoiceAudit {
   const lines: AuditedLine[] = parsed.lines.map((line) => {
+    // Checked against the quote in force on the line's own date: an invoice for the
+    // week a re-quote took effect bills both sides of it, each at its own rate.
+    const table = prices.on(line.date);
     // A zero-quantity line is the free half of an offer, already paid for on its
     // sibling. Charging for it would be the overcharge, so zero is the expectation.
     if (line.billedQuantity <= 0) {

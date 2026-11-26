@@ -34,6 +34,71 @@ export function buildTierTable(
   return table;
 }
 
+/** The effective date of a price that has applied from the start. */
+export const BEGINNING = "1970-01-01";
+
+export type DatedTierRow = {
+  sku: string;
+  country: string;
+  quantity: number;
+  totalCost: number;
+  /// YYYY-MM-DD, the store-local day this version takes effect.
+  effectiveFrom: string;
+};
+
+/**
+ * Every version of the price list, by the day each took effect.
+ *
+ * A supplier re-quotes mid-season — peak shipping rates from 3 November — and the new
+ * sheet covers the products it names, not the whole catalogue. So versions are chosen
+ * per SKU: on a given day each SKU uses its newest version in force, and a SKU the new
+ * sheet does not mention keeps the price it had. An order older than a SKU's first
+ * version is costed at that first version rather than at nothing, which is how every
+ * order was costed before versions existed.
+ */
+export type TierHistory = {
+  /** The table in force on a store-local day, YYYY-MM-DD. */
+  on(day: string): TierTable;
+  /** Today's prices: what "is this product costed" means, and what an editor shows. */
+  latest: TierTable;
+};
+
+export function buildTierHistory(rows: DatedTierRow[]): TierHistory {
+  const versionsBySku = new Map<string, Map<string, DatedTierRow[]>>();
+  for (const row of rows) {
+    const versions = versionsBySku.get(row.sku) ?? new Map<string, DatedTierRow[]>();
+    versions.set(row.effectiveFrom, [...(versions.get(row.effectiveFrom) ?? []), row]);
+    versionsBySku.set(row.sku, versions);
+  }
+  const boundaries = [...new Set(rows.map((row) => row.effectiveFrom))].sort();
+
+  // Tables only change at a boundary, so one is built per boundary and shared by every
+  // day up to the next: a year of orders costs a handful of builds, not one per order.
+  const built = new Map<string, TierTable>();
+  const tableAt = (boundary: string): TierTable => {
+    const cached = built.get(boundary);
+    if (cached) return cached;
+    const chosen: DatedTierRow[] = [];
+    for (const versions of versionsBySku.values()) {
+      const dates = [...versions.keys()].sort();
+      const inForce = dates.filter((date) => date <= boundary).at(-1) ?? dates[0];
+      chosen.push(...versions.get(inForce)!);
+    }
+    const table = buildTierTable(chosen);
+    built.set(boundary, table);
+    return table;
+  };
+
+  const latest = tableAt(boundaries.at(-1) ?? BEGINNING);
+  return {
+    on(day: string) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return latest;
+      return tableAt(boundaries.filter((boundary) => boundary <= day).at(-1) ?? BEGINNING);
+    },
+    latest,
+  };
+}
+
 /**
  * Shopify SKUs carry a variant suffix the supplier's does not: a price list quoting
  * FL2600896 has to cover FL2600896-M, -L and -D, because the shade does not change

@@ -15,6 +15,8 @@ export type TierSummary = {
   countries: number;
   maxQuantity: number;
   sample: { country: string; totals: number[] } | null;
+  /** Set when today's prices are a re-quote that took effect on this day. */
+  effectiveFrom?: string;
 };
 
 export function PriceListForm({
@@ -66,7 +68,7 @@ export function PriceListForm({
           <p className="text-xs text-body">
             {summary.length === 0
               ? "No prices loaded, so every order is costed at zero and profit is overstated. Load a supplier quote that ships with this dashboard, or paste your own below."
-              : "Re-importing replaces the list in place — the way to correct a unit cost you estimated."}
+              : "Loading a quote replaces the prices it is for: a sheet with no start date replaces the base prices, and a dated re-quote takes over from its date while earlier orders keep the prices they had."}
           </p>
 
           {bundled.length > 1 ? (
@@ -82,6 +84,7 @@ export function PriceListForm({
                     {entry.label} — {entry.prices} prices across {entry.products.length}{" "}
                     {entry.products.length === 1 ? "product" : "products"} and{" "}
                     {entry.countries} destinations
+                    {entry.effectiveFrom ? `, for orders from ${entry.effectiveFrom}` : ""}
                   </option>
                 ))}
               </select>
@@ -123,7 +126,9 @@ export function PriceListForm({
           destination, a column per quantity. Prices for the SKUs in the file are replaced and
           existing orders repriced; SKUs not in the file are left alone, so requoting one product
           does not drop the others back to costing nothing. A destination the sheet does not
-          price is left out rather than costed from a neighbouring country.
+          price is left out rather than costed from a neighbouring country. For a re-quote that
+          starts on a date — peak-season shipping, say — set it: orders placed before then keep the
+          prices they were costed at.
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <input
@@ -132,6 +137,14 @@ export function PriceListForm({
             accept=".csv,text/csv"
             className="text-xs text-body file:mr-3 file:rounded-md file:border-0 file:bg-accent/15 file:px-3 file:py-1.5 file:text-xs file:text-accent hover:file:bg-accent/25"
           />
+          <label className="flex items-center gap-2 text-xs text-muted">
+            In force from
+            <input
+              type="date"
+              name="effectiveFrom"
+              className="rounded-md border border-line bg-panel-2 px-2 py-1 text-xs text-body"
+            />
+          </label>
           <button type="submit" disabled={csvPending} className={buttonClass}>
             {csvPending ? "Importing…" : "Import CSV"}
           </button>
@@ -157,7 +170,14 @@ export function PriceListForm({
             <tbody>
               {summary.map((row) => (
                 <tr key={row.sku} className="border-t border-line">
-                  <td className="py-1.5 pr-4 font-mono">{row.sku}</td>
+                  <td className="py-1.5 pr-4 font-mono">
+                    {row.sku}
+                    {row.effectiveFrom ? (
+                      <span className="block font-sans text-[11px] text-muted">
+                        from {row.effectiveFrom}
+                      </span>
+                    ) : null}
+                  </td>
                   <td className="py-1.5 pr-4">
                     {row.countries === 1 && row.sample?.country === "*"
                       ? "all countries"

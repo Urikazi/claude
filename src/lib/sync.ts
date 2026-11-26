@@ -7,12 +7,12 @@ import {
   shopifyTransactionFee,
   toFeeRates,
 } from "@/lib/fees";
-import { buildTierTable, costOrderLines, type TierTable } from "@/lib/cost-tiers";
+import { buildTierHistory, costOrderLines, type TierHistory } from "@/lib/cost-tiers";
 import * as shopify from "@/lib/integrations/shopify";
 import * as meta from "@/lib/integrations/meta-ads";
 import * as stripe from "@/lib/integrations/stripe";
 import * as paypal from "@/lib/integrations/paypal";
-import { isValidTimeZone, safeTimeZone } from "@/lib/timezone";
+import { isValidTimeZone, safeTimeZone, zonedDayKey } from "@/lib/timezone";
 
 export type SyncResult = { source: string; records: number; message: string };
 
@@ -45,13 +45,21 @@ function shopifyCredentials(store: StoreShopifyFields): shopify.ShopifyCredentia
   };
 }
 
-/** Empty when no price list is loaded, in which case costs stay per-unit. */
-export async function loadTierTable(storeId: string): Promise<TierTable> {
+/**
+ * Every version of the store's price list. Empty when none is loaded, in which case
+ * costs stay per-unit.
+ */
+export async function loadTierHistory(storeId: string): Promise<TierHistory> {
   const rows = await prisma.supplierCostTier.findMany({
     where: { storeId },
-    select: { sku: true, country: true, quantity: true, totalCost: true },
+    select: { sku: true, country: true, quantity: true, totalCost: true, effectiveFrom: true },
   });
-  return buildTierTable(rows);
+  return buildTierHistory(
+    rows.map(({ effectiveFrom, ...row }) => ({
+      ...row,
+      effectiveFrom: effectiveFrom.toISOString().slice(0, 10),
+    })),
+  );
 }
 
 async function logSync(
@@ -138,7 +146,8 @@ export async function syncShopifyOrders(
   });
   const credentials = shopifyCredentials(store);
   const rates = toFeeRates(store.feeConfig);
-  const tierTable = await loadTierTable(storeId);
+  const tierHistory = await loadTierHistory(storeId);
+  const zone = safeTimeZone(store.timezone);
   const since = new Date(Date.now() - sinceDays * 86_400_000);
 
   /**
@@ -234,8 +243,10 @@ export async function syncShopifyOrders(
           (item.sku ? bySku.get(item.sku) : undefined);
         return { item, variant, sku: item.sku ?? variant?.sku ?? null };
       });
+      // At the prices in force on the day the order was placed: a re-quote applies from
+      // its date, and an older order re-fetched today must not pick up the new rates.
       const lineCosts = costOrderLines(
-        tierTable,
+        tierHistory.on(zonedDayKey(new Date(order.processedAt), zone)),
         order.shippingCountry,
         resolved.map((r) => ({ sku: r.sku, quantity: r.item.quantity })),
       );
@@ -499,10 +510,15 @@ function matchByAmount(
  * than one per line.
  */
 export async function applyCostTiers(storeId: string): Promise<number> {
-  const table = await loadTierTable(storeId);
+  const [history, store] = await Promise.all([
+    loadTierHistory(storeId),
+    prisma.store.findUniqueOrThrow({ where: { id: storeId }, select: { timezone: true } }),
+  ]);
+  const zone = safeTimeZone(store.timezone);
   const orders = await prisma.order.findMany({
     where: { storeId },
     select: {
+      processedAt: true,
       shippingCountry: true,
       lineItems: { select: { id: true, sku: true, quantity: true } },
     },
@@ -510,8 +526,10 @@ export async function applyCostTiers(storeId: string): Promise<number> {
 
   const byCost = new Map<number | null, string[]>();
   for (const order of orders) {
+    // Each order at the version in force on its own day, so importing a re-quote
+    // reprices the orders it covers and leaves the earlier ones where they were.
     const costs = costOrderLines(
-      table,
+      history.on(zonedDayKey(order.processedAt, zone)),
       order.shippingCountry,
       order.lineItems.map((item) => ({ sku: item.sku, quantity: item.quantity })),
     );

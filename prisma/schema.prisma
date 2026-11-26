@@ -23,10 +23,15 @@ model SupplierCostTier {
   quantity  Int
   /// Quoted total for that many units, all in.
   totalCost Float
+  /// The store-local day this version of the quote takes effect, at UTC midnight. A
+  /// supplier re-quotes mid-season — peak shipping rates from a given date — and an
+  /// order is costed at the version in force on the day it was placed, so a new sheet
+  /// never reprices the orders that came before it. The epoch means "from the start".
+  effectiveFrom DateTime @default(dbgenerated("'1970-01-01 00:00:00'::timestamp without time zone"))
 
   createdAt DateTime @default(now())
 
-  @@unique([storeId, sku, country, quantity])
+  @@unique([storeId, sku, country, quantity, effectiveFrom])
   @@index([storeId, sku])
 }
 
