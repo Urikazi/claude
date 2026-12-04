@@ -108,7 +108,9 @@ export async function buildConversionReport(
 
   const sessionTotal = traffic.reduce((sum, row) => sum + row.sessions, 0);
   const source: ConversionSource = sessionTotal > 0 ? "sessions" : "clicks";
-  const customersKnown = orders.some((order) => order.customerId !== null);
+  // A range with no orders says nothing either way, and reporting it as "orders carry
+  // no customer" sent people to fix a Shopify permission that was fine.
+  const customersKnown = orders.length === 0 || orders.some((order) => order.customerId !== null);
 
   const visitsByDay = new Map<string, number>();
   if (source === "sessions") {

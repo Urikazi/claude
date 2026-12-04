@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { runSync } from "@/lib/actions";
+import { syncOrdersUntilDone } from "@/lib/sync-orders-until-done";
 import { buttonClass } from "@/components/ui";
 
 /**
@@ -33,7 +34,12 @@ export function SyncButton({ storeId }: { storeId: string }) {
     for (const step of STEPS) {
       setRunning(step.label);
       try {
-        const result = await runSync(storeId, step.source);
+        const result =
+          step.source === "shopify-orders"
+            ? await syncOrdersUntilDone(storeId, 60, false, (batch, partial) => {
+                if (partial?.more) setRunning(`${step.label} (batch ${batch + 1})`);
+              })
+            : await runSync(storeId, step.source);
         collected.push({
           label: step.label,
           ok: result?.ok ?? false,

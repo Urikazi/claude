@@ -244,12 +244,13 @@ export type ShopifyOrder = {
  */
 const ordersQuery = (withCustomer: boolean) => `
   query Orders($cursor: String, $query: String!) {
-    orders(first: 50, after: $cursor, query: $query, sortKey: PROCESSED_AT) {
+    orders(first: 50, after: $cursor, query: $query, sortKey: UPDATED_AT) {
       pageInfo { hasNextPage endCursor }
       nodes {
         id
         name
         processedAt
+        updatedAt
         displayFinancialStatus
         currencyCode
         paymentGatewayNames
@@ -306,6 +307,7 @@ type OrdersResponse = {
       id: string;
       name: string;
       processedAt: string;
+      updatedAt: string;
       displayFinancialStatus: string | null;
       shippingAddress: { countryCodeV2: string | null } | null;
       customer: { id: string; numberOfOrders?: string | number | null } | null;
@@ -347,13 +349,38 @@ export type OrdersPage = {
   customerFieldAvailable: boolean;
   /** What Shopify said when it refused, so the cause is not reduced to a guess. */
   customerFieldRefusal?: string;
+  /** False when the run stopped at its page or time budget with more still to fetch. */
+  complete: boolean;
+  /**
+   * When the last order fetched was last changed, by Shopify's clock. Orders come
+   * oldest change first, so everything changed before this has been fetched — the
+   * point the next run picks up from.
+   */
+  reachedUpdatedAt: string | null;
 };
+
+/**
+ * How much one run fetches before handing over to the next.
+ *
+ * A busy store changes more orders between syncs than one request can carry: new
+ * orders, and older ones touched by fulfilment, refunds and subscription updates.
+ * Orders are therefore fetched in the order they last changed and the run stops at a
+ * budget, reporting how far it got, so the next run continues from there rather than
+ * from the clock. Fetching by placement date instead, and stopping at a fixed count,
+ * filled every run with the oldest changes and dropped the newest orders — today's —
+ * on every sync, while recording the run as complete.
+ */
+const MAX_PAGES = 100;
+const FETCH_BUDGET_MS = 40_000;
 
 export async function fetchOrders(
   credentials: ShopifyCredentials,
   since: Date,
   updatedSince?: Date,
+  budget: { maxPages?: number; deadline?: number } = {},
 ): Promise<OrdersPage> {
+  const maxPages = budget.maxPages ?? MAX_PAGES;
+  const deadline = budget.deadline ?? Date.now() + FETCH_BUDGET_MS;
   const orders: ShopifyOrder[] = [];
   let cursor: string | null = null;
   let withCustomer = true;
@@ -362,8 +389,10 @@ export async function fetchOrders(
     ? `updated_at:>=${updatedSince.toISOString()}`
     : `processed_at:>=${since.toISOString()}`;
 
+  let complete = false;
+  let reachedUpdatedAt: string | null = null;
   // Shopify caps a single connection page at 250; 50 keeps us well inside the cost limit.
-  for (let page = 0; page < 100; page += 1) {
+  for (let page = 0; page < maxPages && Date.now() < deadline; page += 1) {
     const data: OrdersResponse = await graphql<OrdersResponse>(
       credentials,
       ordersQuery(withCustomer),
@@ -383,6 +412,7 @@ export async function fetchOrders(
     });
 
     for (const node of data.orders.nodes) {
+      reachedUpdatedAt = node.updatedAt;
       orders.push({
         id: node.id,
         name: node.name,
@@ -418,11 +448,20 @@ export async function fetchOrders(
       });
     }
 
-    if (!data.orders.pageInfo.hasNextPage) break;
+    if (!data.orders.pageInfo.hasNextPage) {
+      complete = true;
+      break;
+    }
     cursor = data.orders.pageInfo.endCursor;
   }
 
-  return { orders, customerFieldAvailable: withCustomer, customerFieldRefusal: customerRefusal };
+  return {
+    orders,
+    customerFieldAvailable: withCustomer,
+    customerFieldRefusal: customerRefusal,
+    complete,
+    reachedUpdatedAt,
+  };
 }
 
 export type ShopifyProduct = {

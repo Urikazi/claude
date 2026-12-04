@@ -14,7 +14,13 @@ import * as stripe from "@/lib/integrations/stripe";
 import * as paypal from "@/lib/integrations/paypal";
 import { isValidTimeZone, safeTimeZone, zonedDayKey } from "@/lib/timezone";
 
-export type SyncResult = { source: string; records: number; message: string };
+export type SyncResult = {
+  source: string;
+  records: number;
+  message: string;
+  /** True when the run stopped at its budget and the next one should follow straight on. */
+  more?: boolean;
+};
 
 /**
  * A source the user simply has not set up yet. Distinct from a failure: syncing
@@ -69,9 +75,20 @@ async function logSync(
   message: string,
   records: number,
   startedAt: Date,
+  progress: { watermark?: Date | null; complete?: boolean } = {},
 ) {
   await prisma.syncLog.create({
-    data: { storeId, source, status, message, records, startedAt, endedAt: new Date() },
+    data: {
+      storeId,
+      source,
+      status,
+      message,
+      records,
+      startedAt,
+      endedAt: new Date(),
+      watermark: progress.watermark ?? null,
+      complete: progress.complete ?? true,
+    },
   });
 }
 
@@ -159,22 +176,33 @@ export async function syncShopifyOrders(
    * anything missed if that run half-finished.
    */
   const OVERLAP_MS = 2 * 86_400_000;
+  /**
+   * A complete run looks back a few minutes past where it reached: Shopify's search
+   * index trails a change by a little, and an order changed just before the previous
+   * run looked may only have become findable after it. A run that stopped at its
+   * budget is continued from exactly where it reached, never before it — starting
+   * earlier would re-fetch the same orders and, where a bulk update gave thousands of
+   * them nearly the same timestamp, never get past them.
+   */
+  const INDEX_LAG_MS = 10 * 60_000;
   const lastSync = full
     ? null
     : await prisma.syncLog.findFirst({
         where: { storeId, source: "shopify-orders", status: "success" },
         orderBy: { startedAt: "desc" },
-        select: { startedAt: true },
+        select: { startedAt: true, watermark: true, complete: true },
       });
-  const updatedSince = lastSync
-    ? new Date(Math.max(lastSync.startedAt.getTime() - OVERLAP_MS, since.getTime()))
-    : undefined;
+  const resumeFrom = lastSync
+    ? lastSync.watermark
+      ? lastSync.watermark.getTime() - (lastSync.complete ? INDEX_LAG_MS : 0)
+      : // Logged before runs recorded how far they reached.
+        lastSync.startedAt.getTime() - OVERLAP_MS
+    : null;
+  const updatedSince =
+    resumeFrom === null ? undefined : new Date(Math.max(resumeFrom, since.getTime()));
 
-  const { orders, customerFieldAvailable, customerFieldRefusal } = await shopify.fetchOrders(
-    credentials,
-    since,
-    updatedSince,
-  );
+  const { orders, customerFieldAvailable, customerFieldRefusal, complete, reachedUpdatedAt } =
+    await shopify.fetchOrders(credentials, since, updatedSince);
 
   // Cache the variant lookup so a large import does not issue a query per line item.
   const variants = await prisma.productVariant.findMany({
@@ -274,9 +302,20 @@ export async function syncShopifyOrders(
     count += chunk.length;
   }
 
-  const base = updatedSince
+  // Where the next run starts. A run that fetched nothing has learned nothing new, and
+  // carries the previous point forward rather than resetting to the clock.
+  const watermark = reachedUpdatedAt
+    ? new Date(reachedUpdatedAt)
+    : (updatedSince ?? lastSync?.watermark ?? null);
+  const reached = watermark
+    ? `${watermark.toISOString().slice(0, 16).replace("T", " ")} UTC`
+    : null;
+  const synced = updatedSince
     ? `Synced ${count} new or updated orders since ${updatedSince.toISOString().slice(0, 10)}.`
     : `Synced ${count} orders since ${since.toISOString().slice(0, 10)}.`;
+  const base = complete
+    ? synced
+    : `${synced} More changed since then than one run carries: this batch reached orders last changed at ${reached ?? "the start"}, and the next run continues from there.`;
   // Said outright rather than left to be guessed from orders that carry no customer,
   // which looks identical to a store that simply has none.
   /**
@@ -305,8 +344,11 @@ export async function syncShopifyOrders(
         customerFieldRefusal ? ` Shopify said: ${customerFieldRefusal}` : ""
       }`;
   const finalMessage = `${message}${zoneNote}`;
-  await logSync(storeId, "shopify-orders", "success", finalMessage, count, startedAt);
-  return { source: "shopify-orders", records: count, message: finalMessage };
+  await logSync(storeId, "shopify-orders", "success", finalMessage, count, startedAt, {
+    watermark,
+    complete,
+  });
+  return { source: "shopify-orders", records: count, message: finalMessage, more: !complete };
 }
 
 /**

@@ -11,6 +11,7 @@ import {
   testMetaAdAccount,
   type ActionState,
 } from "@/lib/actions";
+import { syncOrdersUntilDone } from "@/lib/sync-orders-until-done";
 import { Card, Field, buttonClass, ghostButtonClass, inputClass } from "@/components/ui";
 
 /**
@@ -672,7 +673,13 @@ export function SyncPanel({ storeId }: { storeId: string }) {
             type="button"
             disabled={pending}
             className={ghostButtonClass}
-            onClick={() => trigger(() => runSync(storeId, target.key, days))}
+            onClick={() =>
+              trigger(() =>
+                target.key === "shopify-orders"
+                  ? syncOrdersUntilDone(storeId, days, false)
+                  : runSync(storeId, target.key, days),
+              )
+            }
           >
             {target.label}
           </button>
@@ -695,7 +702,7 @@ export function SyncPanel({ storeId }: { storeId: string }) {
           type="button"
           disabled={pending}
           className={ghostButtonClass}
-          onClick={() => trigger(() => runSync(storeId, "shopify-orders", days, true))}
+          onClick={() => trigger(() => syncOrdersUntilDone(storeId, days, true))}
         >
           Re-import every order in the window
         </button>

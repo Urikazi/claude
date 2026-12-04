@@ -355,6 +355,13 @@ model SyncLog {
   startedAt DateTime  @default(now())
   endedAt   DateTime?
 
+  /// Order syncs only: when the last order fetched was last changed, by Shopify's
+  /// clock. The next run starts here instead of from the time this one began, so a
+  /// run that stopped at its budget is continued rather than skipped past.
+  watermark DateTime?
+  /// False when the run stopped at its budget with orders still to fetch.
+  complete  Boolean   @default(true)
+
   @@index([storeId, source, startedAt])
 }
 

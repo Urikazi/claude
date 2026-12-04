@@ -39,7 +39,12 @@ import {
   NotConfiguredError,
 } from "@/lib/sync";
 
-export type ActionState = { ok: boolean; message: string } | null;
+export type ActionState = {
+  ok: boolean;
+  message: string;
+  /** An order sync that stopped at its budget: call again to continue from where it reached. */
+  more?: boolean;
+} | null;
 
 const credentialsSchema = z.object({
   storeId: z.string().min(1),
@@ -332,7 +337,7 @@ export async function runSync(
   full = false,
 ): Promise<ActionState> {
   await assertSession();
-  const tasks: (() => Promise<{ message: string }>)[] = [];
+  const tasks: (() => Promise<{ message: string; more?: boolean }>)[] = [];
   if (source === "all" || source === "shopify-products") {
     tasks.push(() => syncShopifyProducts(storeId));
   }
@@ -350,9 +355,12 @@ export async function runSync(
   const messages: string[] = [];
   const skipped: string[] = [];
   const errors: string[] = [];
+  let more = false;
   for (const task of tasks) {
     try {
-      messages.push((await task()).message);
+      const result = await task();
+      messages.push(result.message);
+      if (result.more) more = true;
     } catch (error) {
       if (error instanceof NotConfiguredError) skipped.push(error.message);
       else errors.push(error instanceof Error ? error.message : String(error));
@@ -370,7 +378,7 @@ export async function runSync(
   if (!messages.length && !errors.length && skipped.length) {
     return { ok: false, message: `Nothing to sync. Not set up yet: ${[...new Set(skipped)].join(", ")}.` };
   }
-  return { ok: errors.length === 0, message: parts.join(" | ") };
+  return { ok: errors.length === 0, message: parts.join(" | "), more };
 }
 
 export async function resnapshotCosts(storeId: string): Promise<ActionState> {
