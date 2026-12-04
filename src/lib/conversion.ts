@@ -102,7 +102,7 @@ export async function buildConversionReport(
       where: { storeId, date: calendarBounds(range) },
       select: { date: true, clicks: true },
     }),
-    firstOrderIds(storeId),
+    firstOrderIds(storeId, range),
     prisma.order.count({ where: { storeId, customerOrderCount: null } }),
   ]);
 

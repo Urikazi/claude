@@ -12,14 +12,45 @@
 
 export const DEFAULT_TIME_ZONE = "UTC";
 
+/**
+ * Formatters by zone, built once each.
+ *
+ * Constructing an Intl.DateTimeFormat costs tens of microseconds — far more than using
+ * one — and every order on every report is placed in a day through one. Building a
+ * fresh formatter per call, plus another just to validate the zone name, put 130,000
+ * orders at fifteen seconds of pure date formatting and was what timed the conversion
+ * page out. A zone's rules do not change between calls, so one formatter per zone for
+ * the life of the process gives identical answers at a fraction of the cost.
+ */
+const formatters = new Map<string, Intl.DateTimeFormat>();
+const invalidZones = new Set<string>();
+
+function formatterFor(timeZone: string): Intl.DateTimeFormat | null {
+  const cached = formatters.get(timeZone);
+  if (cached) return cached;
+  if (invalidZones.has(timeZone)) return null;
+  try {
+    const formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    formatters.set(timeZone, formatter);
+    return formatter;
+  } catch {
+    invalidZones.add(timeZone);
+    return null;
+  }
+}
+
 /** Falls back to UTC rather than throwing: a bad setting should not blank the dashboard. */
 export function isValidTimeZone(timeZone: string): boolean {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone });
-    return true;
-  } catch {
-    return false;
-  }
+  return formatterFor(timeZone) !== null;
 }
 
 export function safeTimeZone(timeZone: string | null | undefined): string {
@@ -29,16 +60,9 @@ export function safeTimeZone(timeZone: string | null | undefined): string {
 type Parts = { year: number; month: number; day: number; hour: number; minute: number; second: number };
 
 function partsInZone(date: Date, timeZone: string): Parts {
-  const formatter = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  // Callers pass a zone that has been through safeTimeZone, so this is always found;
+  // the UTC fallback only keeps a direct caller with a bad name from throwing.
+  const formatter = formatterFor(timeZone) ?? formatterFor(DEFAULT_TIME_ZONE)!;
   const found = Object.fromEntries(
     formatter.formatToParts(date).map((part) => [part.type, part.value]),
   ) as Record<string, string>;

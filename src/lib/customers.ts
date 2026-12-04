@@ -20,45 +20,43 @@ import { prisma } from "@/lib/db";
  * Only where Shopify said nothing does the earliest order we hold decide, which is the
  * old behaviour and the best available then.
  */
-export async function firstOrderIds(storeId: string): Promise<Set<string>> {
-  const orders = await prisma.order.findMany({
-    where: { storeId, customerId: { not: null } },
-    select: { id: true, customerId: true, processedAt: true, customerOrderCount: true },
-    orderBy: { processedAt: "asc" },
-  });
-
-  // How many we hold per customer, and what Shopify last said they had in total.
-  const held = new Map<string, number>();
-  const lifetime = new Map<string, number>();
-  for (const order of orders) {
-    const customer = order.customerId!;
-    held.set(customer, (held.get(customer) ?? 0) + 1);
-    if (order.customerOrderCount !== null) {
-      lifetime.set(customer, Math.max(lifetime.get(customer) ?? 0, order.customerOrderCount));
-    }
-  }
-
-  const seen = new Set<string>();
-  const first = new Set<string>();
-  for (const order of orders) {
-    const customer = order.customerId!;
-    const earliestWeHold = !seen.has(customer);
-    seen.add(customer);
-
-    const total = lifetime.get(customer);
-    if (total === undefined) {
-      // Nothing from Shopify: fall back to our own history.
-      if (earliestWeHold) first.add(order.id);
-      continue;
-    }
-    if (total <= 1) {
-      if (earliestWeHold) first.add(order.id);
-      continue;
-    }
-    // They have more orders than this one. Ours is their first only if we hold them all.
-    if (earliestWeHold && (held.get(customer) ?? 0) >= total) first.add(order.id);
-  }
-  return first;
+export async function firstOrderIds(
+  storeId: string,
+  range: { from: Date; to: Date },
+): Promise<Set<string>> {
+  /**
+   * Decided in the database, and only for the orders in the range.
+   *
+   * The rule needs each customer's whole history — how many orders we hold, and the
+   * lifetime count Shopify gave — but a report only asks about the orders it shows.
+   * Shipping every order the store has ever taken out of the database to answer that
+   * cost two full-history transfers per conversion page, which grew with the store
+   * until the page timed out. Postgres aggregates the history where it lives and hands
+   * back just the first purchases in the range.
+   *
+   * Ties on the instant are broken by id, so the choice is the same on every run.
+   */
+  const rows = await prisma.$queryRaw<{ id: string }[]>`
+    WITH per_customer AS (
+      SELECT "customerId",
+             COUNT(*) AS held,
+             MAX("customerOrderCount") AS lifetime,
+             MIN("processedAt") AS first_at
+      FROM "Order"
+      WHERE "storeId" = ${storeId} AND "customerId" IS NOT NULL
+      GROUP BY "customerId"
+    )
+    SELECT DISTINCT ON (o."customerId") o.id
+    FROM "Order" o
+    JOIN per_customer c ON c."customerId" = o."customerId"
+    WHERE o."storeId" = ${storeId}
+      AND o."processedAt" = c.first_at
+      AND o."processedAt" BETWEEN ${range.from} AND ${range.to}
+      -- Nothing from Shopify, or a single lifetime order: our earliest is the first.
+      -- More than one: it is the first only if we hold all of them.
+      AND (c.lifetime IS NULL OR c.lifetime <= 1 OR c.held >= c.lifetime)
+    ORDER BY o."customerId", o.id`;
+  return new Set(rows.map((row) => row.id));
 }
 
 /**

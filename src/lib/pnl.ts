@@ -226,7 +226,7 @@ export async function buildPnlReport(
     prisma.adSpendEntry.findMany({
       where: { storeId, date: calendarBounds(range) },
     }),
-    firstOrderIds(storeId),
+    firstOrderIds(storeId, range),
     // Ledger lines that are the store's but name no orders, so they cannot ride on an
     // order's cost and are booked on the date the ledger gives them.
     prisma.supplierLedgerEntry.findMany({
